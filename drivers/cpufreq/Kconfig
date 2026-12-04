@@ -403,5 +403,25 @@ config QORIQ_CPUFREQ
 	  This adds the CPUFreq driver support for Freescale QorIQ SoCs
 	  which are capable of changing the CPU's frequency dynamically.
 
+config CPU_INPUT_BOOST
+	bool "CPU input boost"
+	depends on CPU_FREQ
+	help
+	  Raise the frequency floor of the CPU policies for a short window
+	  after touchscreen, touchpad or keypad input, so that the frames
+	  following a touch are not rendered at the idle frequency.
+	  Ported from Sultan Alsawaf's driver of the same name.
+
+if CPU_INPUT_BOOST
+
+config INPUT_BOOST_DURATION_MS
+	int "Input boost duration (ms)"
+	default 100
+	help
+	  How long the frequency floor stays in place after the last input
+	  event. Further events extend the window instead of adding to it.
+
+endif # CPU_INPUT_BOOST
+
 endif
 endmenu
