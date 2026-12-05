@@ -145,4 +145,24 @@ config ARM_RK3399_DMC_DEVFREQ
 
 source "drivers/devfreq/event/Kconfig"
 
+config DEVFREQ_BOOST
+	bool "Devfreq (GPU) input boost"
+	depends on PM_DEVFREQ
+	help
+	  Raise the GPU's frequency floor for a short window after touchscreen,
+	  touchpad or keypad input. It drives the min_freq pm_qos constraint
+	  that devfreq core already reads, so no per-device frequency table is
+	  needed. Companion to CPU_INPUT_BOOST.
+
+if DEVFREQ_BOOST
+
+config DEVFREQ_BOOST_DURATION_MS
+	int "Devfreq boost duration (ms)"
+	default 100
+	help
+	  How long the GPU floor stays raised after the last input event.
+	  Further events extend the window instead of adding to it.
+
+endif # DEVFREQ_BOOST
+
 endif # PM_DEVFREQ
