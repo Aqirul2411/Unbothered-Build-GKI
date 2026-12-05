@@ -24,6 +24,30 @@
 #include <linux/highmem.h>
 #include <linux/sizes.h>
 #include "binder_alloc.h"
+
+/*
+ * Every binder transaction allocates and frees a struct binder_buffer through
+ * the generic kmalloc caches. It is a fixed-size, very hot object, so give it a
+ * dedicated cache. If the cache cannot be created, fall back to kzalloc/kfree
+ * so the driver still works.
+ */
+static struct kmem_cache *binder_buffer_cache;
+
+static struct binder_buffer *binder_buffer_alloc(void)
+{
+	if (binder_buffer_cache)
+		return kmem_cache_zalloc(binder_buffer_cache, GFP_KERNEL);
+
+	return kzalloc(sizeof(struct binder_buffer), GFP_KERNEL);
+}
+
+static void binder_buffer_free(struct binder_buffer *buffer)
+{
+	if (binder_buffer_cache)
+		kmem_cache_free(binder_buffer_cache, buffer);
+	else
+		kfree(buffer);
+}
 #include "binder_trace.h"
 #include <trace/hooks/binder.h>
 
@@ -508,7 +532,7 @@ static struct binder_buffer *binder_alloc_new_buf_locked(
 	if (buffer_size != size) {
 		struct binder_buffer *new_buffer;
 
-		new_buffer = kzalloc(sizeof(*buffer), GFP_KERNEL);
+		new_buffer = binder_buffer_alloc();
 		if (!new_buffer) {
 			pr_err("%s: %d failed to alloc new buffer struct\n",
 			       __func__, alloc->pid);
@@ -647,7 +671,7 @@ static void binder_delete_free_buffer(struct binder_alloc *alloc,
 					 buffer_start_page(buffer) + PAGE_SIZE);
 	}
 	list_del(&buffer->entry);
-	kfree(buffer);
+	binder_buffer_free(buffer);
 }
 
 static void binder_free_buf_locked(struct binder_alloc *alloc,
@@ -775,7 +799,7 @@ int binder_alloc_mmap_handler(struct binder_alloc *alloc,
 		goto err_alloc_pages_failed;
 	}
 
-	buffer = kzalloc(sizeof(*buffer), GFP_KERNEL);
+	buffer = binder_buffer_alloc();
 	if (!buffer) {
 		ret = -ENOMEM;
 		failure_string = "alloc buffer struct";
@@ -840,7 +864,7 @@ void binder_alloc_deferred_release(struct binder_alloc *alloc)
 
 		list_del(&buffer->entry);
 		WARN_ON_ONCE(!list_empty(&alloc->buffers));
-		kfree(buffer);
+		binder_buffer_free(buffer);
 	}
 
 	page_count = 0;
@@ -1096,6 +1120,12 @@ int binder_alloc_shrinker_init(void)
 		if (ret)
 			list_lru_destroy(&binder_alloc_lru);
 	}
+
+	if (!binder_buffer_cache)
+		binder_buffer_cache = kmem_cache_create("binder_buffer",
+					sizeof(struct binder_buffer), 0,
+					SLAB_HWCACHE_ALIGN, NULL);
+
 	return ret;
 }
 
@@ -1103,6 +1133,8 @@ void binder_alloc_shrinker_exit(void)
 {
 	unregister_shrinker(&binder_shrinker);
 	list_lru_destroy(&binder_alloc_lru);
+	kmem_cache_destroy(binder_buffer_cache);
+	binder_buffer_cache = NULL;
 }
 
 /**
