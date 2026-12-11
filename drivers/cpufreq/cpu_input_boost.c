@@ -51,9 +51,34 @@ struct boost_policy {
 	unsigned int cpu;
 };
 
+/* Escape hatches, settable at runtime under /sys/module/cpu_input_boost/... */
+static unsigned int boost_ms = CONFIG_INPUT_BOOST_DURATION_MS;
+module_param(boost_ms, uint, 0644);
+MODULE_PARM_DESC(boost_ms, "How long the CPU floor stays raised after input (ms)");
+
+/*
+ * A scrolling finger produces events every few milliseconds, and every event
+ * used to re-arm the window, so in practice the floor never dropped: the boost
+ * was on for as long as the user kept touching. A gap between boosts caps that
+ * duty cycle. 200 ms is a starting policy, not a measured optimum - it is a
+ * runtime knob so it can be A/B tested without a rebuild.
+ */
+static unsigned int cooldown_ms = 200;
+module_param(cooldown_ms, uint, 0644);
+MODULE_PARM_DESC(cooldown_ms, "Minimum gap between two boosts (ms); 0 = no gap");
+
+static bool perf_only = true;
+module_param(perf_only, bool, 0644);
+MODULE_PARM_DESC(perf_only, "Skip the lowest-frequency cluster when boosting");
+
+static bool enabled = true;
+module_param(enabled, bool, 0644);
+MODULE_PARM_DESC(enabled, "Master switch for the CPU input boost");
+
 /* One entry per policy, indexed by the policy's own CPU. */
 static struct boost_policy *boost_policies[NR_CPUS] __read_mostly;
 static unsigned long boost_deadline;
+static unsigned long last_boost;
 static struct workqueue_struct *boost_wq;
 static struct work_struct boost_work;
 static struct delayed_work unboost_work;
@@ -61,6 +86,30 @@ static struct delayed_work unboost_work;
 static void boost_set_floor(bool on)
 {
 	unsigned int cpu;
+	u32 min_max = UINT_MAX, max_max = 0;
+
+	/*
+	 * Find the cluster boundaries by their advertised ceilings rather than
+	 * by index: the little cluster is the one with the lowest maximum, and
+	 * lifting it to its own ceiling buys latency at a real power cost.
+	 * When every policy has the same ceiling, there is nothing to skip.
+	 */
+	if (perf_only) {
+		for_each_possible_cpu(cpu) {
+			struct cpufreq_policy *policy;
+
+			if (!READ_ONCE(boost_policies[cpu]))
+				continue;
+
+			policy = cpufreq_cpu_get(cpu);
+			if (!policy)
+				continue;
+
+			min_max = min(min_max, policy->cpuinfo.max_freq);
+			max_max = max(max_max, policy->cpuinfo.max_freq);
+			cpufreq_cpu_put(policy);
+		}
+	}
 
 	for_each_possible_cpu(cpu) {
 		struct boost_policy *bp = READ_ONCE(boost_policies[cpu]);
@@ -73,6 +122,12 @@ static void boost_set_floor(bool on)
 		policy = cpufreq_cpu_get(cpu);
 		if (!policy)
 			continue;
+
+		if (perf_only && max_max > min_max &&
+		    policy->cpuinfo.max_freq == min_max) {
+			cpufreq_cpu_put(policy);
+			continue;
+		}
 
 		floor = on ? (s32)policy->cpuinfo.max_freq : 0;
 		freq_qos_update_request(&bp->qos, floor);
@@ -100,12 +155,21 @@ static void unboost_work_fn(struct work_struct *work)
 
 void cpu_input_boost_kick(void)
 {
-	unsigned long dur = msecs_to_jiffies(CONFIG_INPUT_BOOST_DURATION_MS);
+	unsigned long now = jiffies, dur;
+	unsigned long last;
 
-	if (!READ_ONCE(boost_wq))
+	if (!READ_ONCE(enabled) || !READ_ONCE(boost_wq))
 		return;
 
-	WRITE_ONCE(boost_deadline, jiffies + dur);
+	if (cooldown_ms) {
+		last = READ_ONCE(last_boost);
+		if (time_before(now, last + msecs_to_jiffies(cooldown_ms)))
+			return;
+	}
+
+	dur = msecs_to_jiffies(boost_ms);
+	WRITE_ONCE(last_boost, now);
+	WRITE_ONCE(boost_deadline, now + dur);
 	queue_work(boost_wq, &boost_work);
 	mod_delayed_work(boost_wq, &unboost_work, dur);
 }
@@ -173,11 +237,12 @@ static const struct input_device_id boost_input_ids[] = {
 		.absbit = { [BIT_WORD(ABS_X)] =
 				BIT_MASK(ABS_X) | BIT_MASK(ABS_Y) }
 	},
-	/* Keypad */
-	{
-		.flags = INPUT_DEVICE_ID_MATCH_EVBIT,
-		.evbit = { BIT_MASK(EV_KEY) }
-	},
+	/*
+	 * No keypad entry on purpose: Sultan's original boosts on every key too,
+	 * but a volume press does not need eight CPUs at their ceiling, and on
+	 * this phone the key handler was firing for input that never draws a
+	 * frame.
+	 */
 	{ }
 };
 

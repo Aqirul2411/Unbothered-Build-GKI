@@ -54,6 +54,7 @@ struct devfreq_boost {
 	bool qos_active;
 	unsigned int tries;
 	unsigned long deadline;
+	unsigned long last_boost;
 	struct work_struct probe_work;
 	struct delayed_work probe_retry;
 	struct work_struct boost_work;
@@ -62,6 +63,20 @@ struct devfreq_boost {
 
 static struct devfreq_boost *boost_g;
 static struct workqueue_struct *boost_wq;
+
+/* Escape hatches, settable at runtime under /sys/module/devfreq_boost/... */
+static unsigned int boost_ms = CONFIG_DEVFREQ_BOOST_DURATION_MS;
+module_param(boost_ms, uint, 0644);
+MODULE_PARM_DESC(boost_ms, "How long the GPU floor stays raised after input (ms)");
+
+/* Same duty-cycle cap as the CPU driver; a runtime knob, not a measured value. */
+static unsigned int cooldown_ms = 200;
+module_param(cooldown_ms, uint, 0644);
+MODULE_PARM_DESC(cooldown_ms, "Minimum gap between two GPU boosts (ms); 0 = no gap");
+
+static bool enabled = true;
+module_param(enabled, bool, 0644);
+MODULE_PARM_DESC(enabled, "Master switch for the GPU input boost");
 
 static int boost_match(struct device *dev, void *data)
 {
@@ -164,12 +179,21 @@ static void unboost_work_fn(struct work_struct *work)
 static void boost_kick(void)
 {
 	struct devfreq_boost *b = READ_ONCE(boost_g);
-	unsigned long dur = msecs_to_jiffies(CONFIG_DEVFREQ_BOOST_DURATION_MS);
+	unsigned long now = jiffies, dur;
+	unsigned long last;
 
-	if (!b || !b->qos_active || !boost_wq)
+	if (!READ_ONCE(enabled) || !b || !b->qos_active || !boost_wq)
 		return;
 
-	WRITE_ONCE(b->deadline, jiffies + dur);
+	if (cooldown_ms) {
+		last = READ_ONCE(b->last_boost);
+		if (time_before(now, last + msecs_to_jiffies(cooldown_ms)))
+			return;
+	}
+
+	dur = msecs_to_jiffies(boost_ms);
+	WRITE_ONCE(b->last_boost, now);
+	WRITE_ONCE(b->deadline, now + dur);
 	queue_work(boost_wq, &b->boost_work);
 	mod_delayed_work(boost_wq, &b->unboost_work, dur);
 }
@@ -237,11 +261,7 @@ static const struct input_device_id boost_input_ids[] = {
 		.absbit = { [BIT_WORD(ABS_X)] =
 				BIT_MASK(ABS_X) | BIT_MASK(ABS_Y) }
 	},
-	/* Keypad */
-	{
-		.flags = INPUT_DEVICE_ID_MATCH_EVBIT,
-		.evbit = { BIT_MASK(EV_KEY) }
-	},
+	/* No keypad entry: a key press must not put the GPU at its ceiling. */
 	{ }
 };
 
