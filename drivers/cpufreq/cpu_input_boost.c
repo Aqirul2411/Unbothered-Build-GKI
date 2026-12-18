@@ -71,9 +71,14 @@ static bool perf_only = true;
 module_param(perf_only, bool, 0644);
 MODULE_PARM_DESC(perf_only, "Skip the lowest-frequency cluster when boosting");
 
-static bool enabled = true;
+/*
+ * Off by default since 2026-12-19: reported heat while charging and on mobile
+ * data. The boost was the only power consumer we added, so the default has to
+ * be the kernel without it; echo 1 into enabled to bring it back.
+ */
+static bool enabled;
 module_param(enabled, bool, 0644);
-MODULE_PARM_DESC(enabled, "Master switch for the CPU input boost");
+MODULE_PARM_DESC(enabled, "Master switch for the CPU input boost (default off)");
 
 /* One entry per policy, indexed by the policy's own CPU. */
 static struct boost_policy *boost_policies[NR_CPUS] __read_mostly;

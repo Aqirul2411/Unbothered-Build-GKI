@@ -74,9 +74,10 @@ static unsigned int cooldown_ms = 200;
 module_param(cooldown_ms, uint, 0644);
 MODULE_PARM_DESC(cooldown_ms, "Minimum gap between two GPU boosts (ms); 0 = no gap");
 
-static bool enabled = true;
+/* Off by default for the same reason as the CPU driver; echo 1 to enable. */
+static bool enabled;
 module_param(enabled, bool, 0644);
-MODULE_PARM_DESC(enabled, "Master switch for the GPU input boost");
+MODULE_PARM_DESC(enabled, "Master switch for the GPU input boost (default off)");
 
 static int boost_match(struct device *dev, void *data)
 {
