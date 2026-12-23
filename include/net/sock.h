@@ -2090,7 +2090,6 @@ static inline void __dst_negative_advice(struct sock *sk)
 	 * *** ANDROID FIXUP ***
 	 */
 	android_dst_ops_negative_advice_new_t negative_advice;
-
 	struct dst_entry *dst;
 
 	rcu_read_lock();
